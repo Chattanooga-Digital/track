@@ -63,8 +63,7 @@ export interface NodeStatusDto {
   lastSeen: string | null
   agentVersion: string | null
   role: 'Standalone' | 'Worker' | 'Manager'
-  approval: 'Pending' | 'Approved' | 'Revoked' | null
-  tokenChanged: boolean
+  fingerprint: string | null
   containersTracked: number
   unidentifiedContainers: number
   cpuCores: number

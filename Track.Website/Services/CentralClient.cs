@@ -12,9 +12,6 @@ namespace Track.Website.Services;
 /// <summary>Agent-side HTTP client that pushes local readings to the central instance's ingest endpoints.</summary>
 public sealed class CentralClient(HttpClient httpClient, IOptions<TrackOptions> options)
 {
-    /// <summary>Header carrying the shared ingest secret. Matched against Track:Ingest:Key on the central side.</summary>
-    public const string KeyHeader = "X-Track-Key";
-
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },
@@ -28,7 +25,7 @@ public sealed class CentralClient(HttpClient httpClient, IOptions<TrackOptions> 
     {
         using var response = await _httpClient.PostAsJsonAsync(
             "/api/v0/ingest/stats", report, JsonOptions, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        EnsureAccepted(response);
         return await response.Content.ReadFromJsonAsync<IngestResponse>(JsonOptions, cancellationToken);
     }
 
@@ -36,13 +33,13 @@ public sealed class CentralClient(HttpClient httpClient, IOptions<TrackOptions> 
     {
         using var response = await _httpClient.PostAsJsonAsync(
             "/api/v0/ingest/disk", report, JsonOptions, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        EnsureAccepted(response);
     }
 
     public async Task PostSwarmAsync(SwarmReport report, CancellationToken cancellationToken)
     {
         using var response = await _httpClient.PostAsJsonAsync("/api/v0/ingest/swarm", report, JsonOptions, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        EnsureAccepted(response);
     }
 
     /// <summary>Null when the job is no longer this node's to run.</summary>
@@ -76,7 +73,14 @@ public sealed class CentralClient(HttpClient httpClient, IOptions<TrackOptions> 
         response.EnsureSuccessStatusCode();
     }
 
-    /// <summary>Applies the base address and shared-secret header from configuration to the typed client.</summary>
+    private static void EnsureAccepted(HttpResponseMessage response)
+    {
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            throw new AgentNotEnrolledException();
+        response.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>Applies the base address and this agent's token header to the typed client.</summary>
     public static void Configure(IServiceProvider services, HttpClient client)
     {
         var options = services.GetRequiredService<IOptions<TrackOptions>>().Value;
@@ -86,8 +90,9 @@ public sealed class CentralClient(HttpClient httpClient, IOptions<TrackOptions> 
         client.BaseAddress = new Uri(url);
         // Fail fast on a slow/hung central rather than stalling the whole poll tick on the 100s default.
         client.Timeout = TimeSpan.FromSeconds(30);
-        if (!string.IsNullOrWhiteSpace(options.Central.Key))
-            client.DefaultRequestHeaders.Add(KeyHeader, options.Central.Key);
         client.DefaultRequestHeaders.Add(AgentTokenStore.Header, services.GetRequiredService<AgentTokenStore>().Token);
     }
 }
+
+/// <summary>The central has no agent with this node name and token.</summary>
+public sealed class AgentNotEnrolledException() : Exception("The central doesn't know this agent.");

@@ -1,15 +1,20 @@
-using System.Security.Cryptography;
-using System.Text;
 using Track.Data;
 using Track.Data.Models;
-using Track.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace Track.Website.Services.Backups;
 
-public sealed record AgentEnrollmentState(AgentApproval Approval, bool TokenChanged);
+public enum AgentAddResult
+{
+    Added,
+    NameTaken,
+    FingerprintTaken,
+}
 
-/// <summary>Central: ties each node name to one token. Only an approved token's reports are trusted, since they decide what runs where.</summary>
+/// <summary>
+/// Central: the agents an administrator has added, each a node name tied to one token fingerprint. Nothing an
+/// agent sends is accepted, stored or answered unless its token matches, and an agent can't add itself.
+/// </summary>
 public sealed class AgentEnrollmentRegistry(IServiceScopeFactory scopeFactory)
 {
     private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
@@ -23,110 +28,50 @@ public sealed class AgentEnrollmentRegistry(IServiceScopeFactory scopeFactory)
         _byNode = await context.AgentEnrollments.AsNoTracking().ToDictionaryAsync(e => e.NodeName, cancellationToken);
     }
 
-    public async Task<AgentApproval> CheckAsync(string nodeName, string? token, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-            return AgentApproval.Pending;
+    public bool IsEnrolled(string nodeName) => _byNode.ContainsKey(nodeName);
 
-        var hash = Hash(token);
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            if (!_byNode.TryGetValue(nodeName, out var enrollment))
-            {
-                await SaveAsync(nodeName, e =>
-                {
-                    e.TokenHash = hash;
-                    e.Status = AgentApproval.Pending;
-                    e.FirstSeenAt = DateTime.UtcNow;
-                }, cancellationToken);
-                return AgentApproval.Pending;
-            }
+    public bool Accepts(string nodeName, string? token) =>
+        !string.IsNullOrWhiteSpace(token)
+        && _byNode.TryGetValue(nodeName, out var enrollment)
+        && enrollment.TokenHash == AgentFingerprint.Of(token);
 
-            switch (enrollment.Status)
-            {
-                case AgentApproval.Approved when enrollment.TokenHash == hash:
-                    return AgentApproval.Approved;
-                case AgentApproval.Approved:
-                    if (enrollment.PendingTokenHash != hash)
-                        await SaveAsync(nodeName, e => e.PendingTokenHash = hash, cancellationToken);
-                    return AgentApproval.Pending;
-                case AgentApproval.Revoked when enrollment.TokenHash == hash:
-                    return AgentApproval.Revoked;
-                default:
-                    if (enrollment.TokenHash != hash || enrollment.Status != AgentApproval.Pending)
-                    {
-                        await SaveAsync(nodeName, e =>
-                        {
-                            e.TokenHash = hash;
-                            e.Status = AgentApproval.Pending;
-                            e.PendingTokenHash = null;
-                        }, cancellationToken);
-                    }
-                    return AgentApproval.Pending;
-            }
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    /// <summary>The approved node a token belongs to, or null.</summary>
-    public string? ApprovedNodeFor(string? token)
+    /// <summary>The node a token belongs to, or null.</summary>
+    public string? NodeFor(string? token)
     {
         if (string.IsNullOrWhiteSpace(token))
             return null;
-        var hash = Hash(token);
-        return _byNode.Values.FirstOrDefault(e => e.Status == AgentApproval.Approved && e.TokenHash == hash)?.NodeName;
+        var fingerprint = AgentFingerprint.Of(token);
+        return _byNode.Values.FirstOrDefault(e => e.TokenHash == fingerprint)?.NodeName;
     }
 
-    public bool IsApproved(string nodeName) =>
-        _byNode.TryGetValue(nodeName, out var enrollment) && enrollment.Status == AgentApproval.Approved;
+    public IReadOnlyCollection<AgentEnrollment> All() => _byNode.Values;
 
-    public IReadOnlyDictionary<string, AgentEnrollmentState> States() =>
-        _byNode.Values.ToDictionary(e => e.NodeName, e => new AgentEnrollmentState(e.Status, e.PendingTokenHash is not null));
-
-    /// <summary>False when there is nothing to approve: the node has never sent a token.</summary>
-    public async Task<bool> ApproveAsync(string nodeName, string? approvedBy, CancellationToken cancellationToken)
+    public async Task<AgentAddResult> AddAsync(string nodeName, string fingerprint, string? addedBy, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (!_byNode.TryGetValue(nodeName, out var enrollment))
-                return false;
+            if (_byNode.ContainsKey(nodeName))
+                return AgentAddResult.NameTaken;
+            if (_byNode.Values.Any(e => e.TokenHash == fingerprint))
+                return AgentAddResult.FingerprintTaken;
 
-            await SaveAsync(nodeName, e =>
+            using var scope = _scopeFactory.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<TrackContext>();
+            var enrollment = new AgentEnrollment
             {
-                if (e.PendingTokenHash is not null)
-                    e.TokenHash = e.PendingTokenHash;
-                e.PendingTokenHash = null;
-                e.Status = AgentApproval.Approved;
-                e.ApprovedAt = DateTime.UtcNow;
-                e.ApprovedBy = approvedBy;
-            }, cancellationToken);
-            return true;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+                NodeName = nodeName,
+                TokenHash = fingerprint,
+                AddedAt = DateTime.UtcNow,
+                AddedBy = addedBy,
+            };
+            context.AgentEnrollments.Add(enrollment);
+            await context.SaveChangesAsync(cancellationToken);
+            context.Entry(enrollment).State = EntityState.Detached;
 
-    public async Task<bool> RevokeAsync(string nodeName, CancellationToken cancellationToken)
-    {
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            if (!_byNode.ContainsKey(nodeName))
-                return false;
-
-            await SaveAsync(nodeName, e =>
-            {
-                e.Status = AgentApproval.Revoked;
-                e.PendingTokenHash = null;
-            }, cancellationToken);
-            return true;
+            // Readers enumerate the dictionary without the gate, so swap in a new one rather than mutating it.
+            _byNode = new Dictionary<string, AgentEnrollment>(_byNode) { [nodeName] = enrollment };
+            return AgentAddResult.Added;
         }
         finally
         {
@@ -151,25 +96,4 @@ public sealed class AgentEnrollmentRegistry(IServiceScopeFactory scopeFactory)
             _gate.Release();
         }
     }
-
-    private async Task SaveAsync(string nodeName, Action<AgentEnrollment> change, CancellationToken cancellationToken)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<TrackContext>();
-        var enrollment = await context.AgentEnrollments.SingleOrDefaultAsync(e => e.NodeName == nodeName, cancellationToken);
-        if (enrollment is null)
-        {
-            enrollment = new AgentEnrollment { NodeName = nodeName, TokenHash = "" };
-            context.AgentEnrollments.Add(enrollment);
-        }
-
-        change(enrollment);
-        await context.SaveChangesAsync(cancellationToken);
-        context.Entry(enrollment).State = EntityState.Detached;
-
-        // Readers enumerate the dictionary without the gate, so swap in a new one rather than mutating it.
-        _byNode = new Dictionary<string, AgentEnrollment>(_byNode) { [nodeName] = enrollment };
-    }
-
-    private static string Hash(string token) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 }

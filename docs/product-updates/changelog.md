@@ -5,6 +5,10 @@ improvements, bug fixes, and new features by version.
 
 ## Releases
 ### 0.11.0 - 2026-12-24
+#### Changes
+ - Agents no longer share an ingest key. An administrator adds each agent on the Agents page by the node name and fingerprint in its log, and the central refuses any agent that has not been added. Approved agents keep working; pending and revoked ones must be added
+ - Only administrators can remove an agent, and removing one stops its reports at once
+
 #### Bug Fixes
  - Ticking volumes on the Backups page responds immediately instead of lagging
  - Stack history charts load in well under a second instead of taking several seconds or more

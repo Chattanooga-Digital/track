@@ -2,57 +2,58 @@
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSnapshotStore } from '@/stores/snapshotStore'
-import { approveAgent, deleteAgent, revokeAgent } from '@/api/agentsApi'
+import { addAgent, deleteAgent } from '@/api/agentsApi'
 import { apiErrorMessage } from '@/api/http'
 import { useAuthStore } from '@/stores/authStore'
-import type { NodeStatusDto } from '@/types/stats'
 import { absoluteTime, formatBytes, formatCpu, memoryPercent, relativeTime } from '@/utils/format'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 const snapshotStore = useSnapshotStore()
 const authStore = useAuthStore()
 const isAdmin = computed(() => !!authStore.user?.isAdministrator)
-const approvalBusy = ref<string | null>(null)
-const approvalError = ref('')
 
-async function setApproval(node: NodeStatusDto, approve: boolean) {
-  approvalBusy.value = node.name
-  approvalError.value = ''
+const addOpen = ref(false)
+const addForm = ref({ name: '', fingerprint: '' })
+const adding = ref(false)
+const addError = ref('')
+const fingerprintValid = computed(() => /^[0-9a-f]{64}$/i.test(addForm.value.fingerprint.trim()))
+
+function openAdd() {
+  addForm.value = { name: '', fingerprint: '' }
+  addError.value = ''
+  addOpen.value = true
+}
+
+async function confirmAdd() {
+  adding.value = true
+  addError.value = ''
   try {
-    await (approve ? approveAgent(node.name) : revokeAgent(node.name))
+    await addAgent(addForm.value.name.trim(), addForm.value.fingerprint.trim())
+    addOpen.value = false
   } catch (e) {
-    approvalError.value = apiErrorMessage(e, 'That didn’t work.')
+    addError.value = apiErrorMessage(e, 'That didn’t work.')
   } finally {
-    approvalBusy.value = null
+    adding.value = false
   }
 }
 
-function approvalChip(node: NodeStatusDto): { text: string; color?: string } {
-  if (node.tokenChanged) return { text: 'New token', color: 'warning' }
-  switch (node.approval) {
-    case 'Approved':
-      return { text: 'Approved', color: 'success' }
-    case 'Pending':
-      return { text: 'Pending', color: 'warning' }
-    case 'Revoked':
-      return { text: 'Revoked', color: 'error' }
-    default:
-      return { text: 'No token' }
-  }
-}
 const { nodes, snapshot } = storeToRefs(snapshotStore)
 const centralVersion = computed(() => snapshot.value?.centralVersion)
 
 const deleteTarget = ref<string | null>(null)
 const deleting = ref(false)
+const deleteError = ref('')
 
 async function confirmDelete() {
   if (!deleteTarget.value) return
   deleting.value = true
+  deleteError.value = ''
   try {
     // The server rebroadcasts the snapshot, so the row disappears once the live update arrives.
     await deleteAgent(deleteTarget.value)
     deleteTarget.value = null
+  } catch (e) {
+    deleteError.value = apiErrorMessage(e, 'That didn’t work.')
   } finally {
     deleting.value = false
   }
@@ -75,23 +76,14 @@ const onlineCount = computed(() => nodes.value.filter((n) => n.online).length)
         {{ onlineCount }} / {{ nodes.length }} online
       </v-chip>
       <v-spacer />
+      <v-btn v-if="isAdmin" color="primary" prepend-icon="mdi-plus" @click="openAdd">
+        Add agent
+      </v-btn>
       <v-chip size="small" :color="snapshotStore.connected ? 'success' : 'warning'" variant="tonal">
         <v-icon start :icon="snapshotStore.connected ? 'mdi-lan-connect' : 'mdi-lan-disconnect'" />
         {{ snapshotStore.connected ? 'Live' : 'Reconnecting' }}
       </v-chip>
     </div>
-
-    <v-alert
-      v-if="approvalError"
-      type="error"
-      variant="tonal"
-      density="compact"
-      closable
-      class="mb-4"
-      @click:close="approvalError = ''"
-    >
-      {{ approvalError }}
-    </v-alert>
 
     <v-card variant="outlined">
       <v-table density="comfortable">
@@ -100,7 +92,7 @@ const onlineCount = computed(() => nodes.value.filter((n) => n.online).length)
             <th>Agent</th>
             <th>Status</th>
             <th>Role</th>
-            <th>Backups</th>
+            <th>Fingerprint</th>
             <th>Last seen</th>
             <th>Version</th>
             <th class="text-right">Containers</th>
@@ -128,30 +120,9 @@ const onlineCount = computed(() => nodes.value.filter((n) => n.online).length)
             </td>
             <td>{{ node.role }}</td>
             <td class="text-no-wrap">
-              <v-chip size="small" :color="approvalChip(node).color" variant="tonal">{{
-                approvalChip(node).text
-              }}</v-chip>
-              <template v-if="isAdmin">
-                <v-btn
-                  v-if="
-                    node.approval === 'Pending' || node.approval === 'Revoked' || node.tokenChanged
-                  "
-                  size="small"
-                  variant="text"
-                  color="primary"
-                  :loading="approvalBusy === node.name"
-                  @click="setApproval(node, true)"
-                  >Approve</v-btn
-                >
-                <v-btn
-                  v-else-if="node.approval === 'Approved'"
-                  size="small"
-                  variant="text"
-                  :loading="approvalBusy === node.name"
-                  @click="setApproval(node, false)"
-                  >Revoke</v-btn
-                >
-              </template>
+              <code v-if="node.fingerprint" :title="node.fingerprint">{{
+                node.fingerprint.slice(0, 12)
+              }}</code>
             </td>
             <td>
               <span :title="absoluteTime(node.lastSeen)">{{ relativeTime(node.lastSeen) }}</span>
@@ -189,13 +160,13 @@ const onlineCount = computed(() => nodes.value.filter((n) => n.online).length)
             </td>
             <td class="text-right">
               <v-btn
-                v-if="!node.online"
+                v-if="isAdmin"
                 icon="mdi-delete"
                 size="x-small"
                 variant="text"
                 color="error"
-                aria-label="Delete agent"
-                @click="deleteTarget = node.name"
+                aria-label="Remove agent"
+                @click="((deleteTarget = node.name), (deleteError = ''))"
               />
             </td>
           </tr>
@@ -206,14 +177,47 @@ const onlineCount = computed(() => nodes.value.filter((n) => n.online).length)
       </v-table>
     </v-card>
 
+    <v-dialog v-model="addOpen" max-width="520" :persistent="adding">
+      <v-card>
+        <v-card-title>Add agent</v-card-title>
+        <v-card-text>
+          <p class="text-body-2 text-medium-emphasis mb-4">The agent’s log shows both.</p>
+          <v-text-field v-model="addForm.name" label="Node name" autofocus />
+          <v-text-field
+            v-model="addForm.fingerprint"
+            label="Fingerprint"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <v-alert v-if="addError" type="error" variant="tonal" density="compact">
+            {{ addError }}
+          </v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" :disabled="adding" @click="addOpen = false">Cancel</v-btn>
+          <v-btn
+            color="primary"
+            :disabled="!addForm.name.trim() || !fingerprintValid"
+            :loading="adding"
+            @click="confirmAdd"
+            >Add</v-btn
+          >
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <ConfirmDialog
       :model-value="!!deleteTarget"
-      title="Delete agent"
+      title="Remove agent"
+      confirm-label="Remove"
       :busy="deleting"
+      :error="deleteError"
       @update:model-value="deleteTarget = null"
       @confirm="confirmDelete"
     >
-      Delete <strong>{{ deleteTarget }}</strong>? It comes back if it reports again.
+      Remove <strong>{{ deleteTarget }}</strong>? Its agent can’t report or run backups until it is
+      added again.
     </ConfirmDialog>
   </div>
 </template>

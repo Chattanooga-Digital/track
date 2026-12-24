@@ -1,4 +1,3 @@
-using Track.Configuration;
 using Track.Data;
 using Track.Data.Models;
 using Track.Enums;
@@ -7,15 +6,13 @@ using Track.Website.Services;
 using Track.Website.Services.Backups;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace Track.Website.Api.v0.Controllers;
 
-/// <summary>Approved agents fetch and report their jobs here; a repository password is derived only for the job's own node.</summary>
+/// <summary>Enrolled agents fetch and report their jobs here; a repository password is derived only for the job's own node.</summary>
 [ApiController]
 [Route("/api/v0/agent/jobs")]
 public class AgentJobsController(
-    IOptions<TrackOptions> options,
     TrackContext trackContext,
     AgentEnrollmentRegistry enrollment,
     ResticTargets resticTargets,
@@ -24,7 +21,6 @@ public class AgentJobsController(
     JobLogs jobLogs,
     ILogger<AgentJobsController> logger) : ControllerBase
 {
-    protected TrackOptions Options { get; } = options.Value;
     protected TrackContext TrackContext { get; } = trackContext;
     protected AgentEnrollmentRegistry Enrollment { get; } = enrollment;
     protected ResticTargets ResticTargets { get; } = resticTargets;
@@ -192,7 +188,7 @@ public class AgentJobsController(
     }
 
     private string? CallingNode() =>
-        IngestKey.IsValid(Request, Options) ? Enrollment.ApprovedNodeFor(IngestKey.AgentToken(Request)) : null;
+        Enrollment.NodeFor(AgentTokenStore.FromRequest(Request));
 
     private async Task<BackupJob?> FindAsync(long id, string node, CancellationToken cancellationToken)
     {

@@ -91,7 +91,10 @@ public class SnapshotBuilder(
             .ThenBy(s => s.StackName)
             .ToList();
 
-        var enrollments = _enrollment.States();
+        var fingerprints = _enrollment.All().ToDictionary(e => e.NodeName, e => e.TokenHash);
+        var addedButSilent = fingerprints.Keys
+            .Where(name => state.Nodes.All(n => n.Name != name))
+            .Select(name => new NodeStatus(name, false, null, null));
         var snapshot = new SnapshotModel
         {
             Timestamp = DateTime.UtcNow,
@@ -103,6 +106,8 @@ public class SnapshotBuilder(
                 MemoryBytes = state.ClusterCapacity.MemoryBytes,
             },
             Nodes = state.Nodes
+                .Concat(addedButSilent)
+                .OrderBy(n => n.Name)
                 .Select(n =>
                 {
                     var nodeSamples = state.Samples.Where(s => s.NodeName == n.Name).ToList();
@@ -115,8 +120,7 @@ public class SnapshotBuilder(
                         LastSeen = n.LastSeen,
                         AgentVersion = n.AgentVersion,
                         Role = n.Role,
-                        Approval = enrollments.GetValueOrDefault(n.Name)?.Approval,
-                        TokenChanged = enrollments.GetValueOrDefault(n.Name)?.TokenChanged ?? false,
+                        Fingerprint = fingerprints.GetValueOrDefault(n.Name),
                         ContainersTracked = nodeSamples.Count,
                         UnidentifiedContainers = nodeSamples.Count(s => s.StackName is null),
                         CpuCores = capacity?.CpuCores ?? 0,

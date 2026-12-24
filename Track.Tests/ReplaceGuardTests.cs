@@ -59,7 +59,7 @@ public class ReplaceGuardTests
     public void AnOfflineNodeOrALeftoverCopyIsBlocked()
     {
         Assert.That(BackupCatalogService.ReplaceBlockedReason(Volume(), Swarm(["node.hostname == mgr-01"]), new HashSet<string>(), Roles),
-            Is.EqualTo("mgr-01 is offline or not approved"));
+            Is.EqualTo("mgr-01 is offline"));
         Assert.That(BackupCatalogService.ReplaceBlockedReason(Volume(kind: CatalogVolumeKind.StaleCopy), null, Ready, Roles),
             Is.EqualTo("Only a volume with one live copy can be replaced"));
     }

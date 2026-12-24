@@ -30,6 +30,10 @@ public sealed class SwarmInventoryPushHostedService(
                     if (await _collector.CollectAsync(nodeName, stoppingToken) is { } report)
                         await _centralClient.PostSwarmAsync(report, stoppingToken);
                 }
+                catch (AgentNotEnrolledException)
+                {
+                    // The stats push logs how to add this agent.
+                }
                 catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                 {
                     _logger.LogError(ex, "Swarm inventory push failed");

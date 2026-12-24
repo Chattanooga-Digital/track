@@ -23,16 +23,6 @@ public class CentralConnectionOptions
 {
     /// <summary>Base URL of the central instance, e.g. http://track:5020 on the swarm overlay network.</summary>
     public string? Url { get; set; }
-
-    /// <summary>Shared secret sent on every push; must equal the central's <see cref="IngestOptions.Key"/>.</summary>
-    public string? Key { get; set; }
-}
-
-/// <summary>Central-side ingest settings for accepting agent pushes.</summary>
-public class IngestOptions
-{
-    /// <summary>Shared secret required on ingest requests. When unset, ingest is disabled (agents cannot push).</summary>
-    public string? Key { get; set; }
 }
 
 /// <summary>
@@ -103,9 +93,6 @@ public class TrackOptions
     /// when they differ (Agent mode only).
     /// </summary>
     public bool AgentAutoUpdate { get; set; } = true;
-
-    /// <summary>Central-side ingest secret (Central mode only).</summary>
-    public IngestOptions Ingest { get; set; } = new();
 
     /// <summary>Where an agent keeps the token that identifies it to the central. Mount a volume here so it survives restarts.</summary>
     public string AgentTokenPath { get; set; } = "/app/data/agent-token";

@@ -1,5 +1,5 @@
 using Track.Data;
-using Track.Enums;
+using Track.Website.Services;
 using Track.Website.Services.Backups;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -33,68 +33,85 @@ public class AgentEnrollmentRegistryTests
 
     private AgentEnrollmentRegistry NewRegistry() => new(_services.GetRequiredService<IServiceScopeFactory>());
 
-    [Test]
-    public async Task ANewNodeWaitsForApprovalThenOnlyItsTokenIsTrusted()
+    private async Task<int> StoredRowsAsync()
     {
-        var registry = NewRegistry();
-
-        Assert.That(await registry.CheckAsync("node-1", "token-a", default), Is.EqualTo(AgentApproval.Pending));
-        Assert.That(registry.ApprovedNodeFor("token-a"), Is.Null);
-
-        await registry.ApproveAsync("node-1", "admin", default);
-
-        Assert.That(await registry.CheckAsync("node-1", "token-a", default), Is.EqualTo(AgentApproval.Approved));
-        Assert.That(registry.ApprovedNodeFor("token-a"), Is.EqualTo("node-1"));
-        Assert.That(await registry.CheckAsync("node-1", "token-b", default), Is.EqualTo(AgentApproval.Pending));
-        Assert.That(registry.States()["node-1"].TokenChanged, Is.True);
-        Assert.That(registry.ApprovedNodeFor("token-a"), Is.EqualTo("node-1"), "the approved token keeps working");
+        using var scope = _services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<TrackContext>().AgentEnrollments.CountAsync();
     }
 
     [Test]
-    public async Task ApprovingAChangedTokenMovesTrustToIt()
+    public async Task AnAgentNobodyAddedIsRefusedAndLeavesNothingBehind()
     {
         var registry = NewRegistry();
-        await registry.CheckAsync("node-1", "token-a", default);
-        await registry.ApproveAsync("node-1", "admin", default);
-        await registry.CheckAsync("node-1", "token-b", default);
 
-        await registry.ApproveAsync("node-1", "admin", default);
-
-        Assert.That(registry.ApprovedNodeFor("token-a"), Is.Null);
-        Assert.That(registry.ApprovedNodeFor("token-b"), Is.EqualTo("node-1"));
-        Assert.That(registry.States()["node-1"].TokenChanged, Is.False);
+        Assert.That(registry.Accepts("node-1", "token-a"), Is.False);
+        Assert.That(registry.NodeFor("token-a"), Is.Null);
+        Assert.That(registry.All(), Is.Empty);
+        Assert.That(await StoredRowsAsync(), Is.Zero);
     }
 
     [Test]
-    public async Task ARevokedTokenStaysRevokedButARebuiltNodeAsksAgain()
+    public async Task OnlyTheAddedTokenSpeaksForItsNode()
     {
         var registry = NewRegistry();
-        await registry.CheckAsync("node-1", "token-a", default);
-        await registry.ApproveAsync("node-1", "admin", default);
-        await registry.RevokeAsync("node-1", default);
+        await registry.AddAsync("node-1", AgentFingerprint.Of("token-a"), "admin", default);
+        await registry.AddAsync("node-2", AgentFingerprint.Of("token-b"), "admin", default);
 
-        Assert.That(await registry.CheckAsync("node-1", "token-a", default), Is.EqualTo(AgentApproval.Revoked));
-        Assert.That(await registry.CheckAsync("node-1", "token-c", default), Is.EqualTo(AgentApproval.Pending));
+        Assert.That(registry.Accepts("node-1", "token-a"), Is.True);
+        Assert.That(registry.NodeFor("token-a"), Is.EqualTo("node-1"));
+        Assert.That(registry.Accepts("node-1", "token-b"), Is.False, "another agent's token");
+        Assert.That(registry.Accepts("node-2", "token-a"), Is.False, "another node's name");
+        Assert.That(registry.Accepts("node-1", "token-c"), Is.False);
+        Assert.That(registry.Accepts("node-1", null), Is.False);
+        Assert.That(registry.Accepts("node-1", ""), Is.False);
     }
 
     [Test]
-    public async Task ApprovalSurvivesARestart()
+    public async Task ANameOrFingerprintCanOnlyBeAddedOnce()
     {
         var registry = NewRegistry();
-        await registry.CheckAsync("node-1", "token-a", default);
-        await registry.ApproveAsync("node-1", "admin", default);
+        var fingerprint = AgentFingerprint.Of("token-a");
+
+        Assert.That(await registry.AddAsync("node-1", fingerprint, "admin", default), Is.EqualTo(AgentAddResult.Added));
+        Assert.That(await registry.AddAsync("node-1", AgentFingerprint.Of("token-b"), "admin", default), Is.EqualTo(AgentAddResult.NameTaken));
+        Assert.That(await registry.AddAsync("node-2", fingerprint, "admin", default), Is.EqualTo(AgentAddResult.FingerprintTaken));
+        Assert.That(registry.Accepts("node-1", "token-a"), Is.True, "the first token keeps working");
+    }
+
+    [Test]
+    public async Task RemovingAnAgentStopsItsToken()
+    {
+        var registry = NewRegistry();
+        await registry.AddAsync("node-1", AgentFingerprint.Of("token-a"), "admin", default);
+
+        await registry.RemoveAsync("node-1", default);
+
+        Assert.That(registry.Accepts("node-1", "token-a"), Is.False);
+        Assert.That(registry.NodeFor("token-a"), Is.Null);
+        Assert.That(await StoredRowsAsync(), Is.Zero);
+    }
+
+    [Test]
+    public async Task AddedAgentsSurviveARestart()
+    {
+        var registry = NewRegistry();
+        await registry.AddAsync("node-1", AgentFingerprint.Of("token-a"), "admin", default);
 
         var reloaded = NewRegistry();
         await reloaded.LoadAsync(default);
 
-        Assert.That(reloaded.ApprovedNodeFor("token-a"), Is.EqualTo("node-1"));
+        Assert.That(reloaded.Accepts("node-1", "token-a"), Is.True);
     }
 
     [Test]
-    public async Task AnAgentWithoutATokenIsNeverApproved()
+    public void AFingerprintIsSixtyFourHexCharacters()
     {
-        var registry = NewRegistry();
-        Assert.That(await registry.CheckAsync("node-1", null, default), Is.EqualTo(AgentApproval.Pending));
-        Assert.That(await registry.ApproveAsync("node-1", "admin", default), Is.False);
+        var fingerprint = AgentFingerprint.Of("token-a");
+
+        Assert.That(AgentFingerprint.Normalize($"  {fingerprint.ToUpperInvariant()}\n"), Is.EqualTo(fingerprint));
+        Assert.That(AgentFingerprint.Normalize(fingerprint[..63]), Is.Null);
+        Assert.That(AgentFingerprint.Normalize(fingerprint[..63] + "g"), Is.Null);
+        Assert.That(AgentFingerprint.Normalize("token-a"), Is.Null);
+        Assert.That(AgentFingerprint.Normalize(null), Is.Null);
     }
 }

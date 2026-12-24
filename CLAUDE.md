@@ -61,16 +61,16 @@ DockerDiskCollector ──┘   (HTTP + secret)      │                        
 2. **Agent — `DiskPushHostedService`** (interval `Track:DiskPollIntervalSeconds`, default
    300s — `/system/df` is expensive) POSTs a `DiskReport` of per-container writable-layer
    and per-volume sizes to `/api/v0/ingest/disk`.
-3. **Central — `IngestController`** validates the shared secret (`X-Track-Key` vs
-   `Track:Ingest:Key`, constant-time), writes `ContainerSample`/`DiskSample` rows to
+3. **Central: `IngestController`** checks the agent's token against the fingerprint an administrator
+   added for that node name (see **Agent enrollment**), answering 401 and keeping nothing otherwise.
+   It pins every sample to the reporting node, writes `ContainerSample`/`DiskSample` rows to
    SQLite, merges into the in-memory `CurrentStateHolder`, then broadcasts a grouped
    `SnapshotModel` over SignalR.
 4. **Central — `NodeReaperHostedService`** marks a node offline and drops its stale
    samples once it stops pushing for `Track:NodeOfflineAfterSeconds` (default 45s), then
    rebroadcasts. This replaces the per-poll reachability check the old direct-poll model had.
-   Node state is in-memory (keyed by hostname); the **Agents** UI shows per-node stats and can
-   delete a decommissioned node via `AgentsController` (`DELETE /api/v0/agents/{name}`) — a
-   still-running agent simply reappears on its next push.
+   Node state is in-memory (keyed by hostname); the **Agents** UI shows per-node stats, including
+   added agents that have not reported yet.
 5. **Central — `SamplePruningHostedService`** deletes samples older than `Track:RetentionDays`.
 6. **Central — `SnapshotBuilder`** joins the latest results with the customer/stack
    assignments from SQLite into the customer → stack → container tree the UI renders.
@@ -98,7 +98,7 @@ and `Role : IdentityRole<Guid>` (`Track/Data/Models/`), and `TrackContext` deriv
   `lockoutOnFailure: true`), `logout` (`SignInManager.SignOutAsync`), and `me`.
 - All data + configuration endpoints (`StatsController`, `CustomersController`,
   `StacksController`, `BucketsController`, `S3SourcesController`, `BackupsController`) and the
-  SignalR hub carry `[Authorize]`. Approving agents, editing the backup target and replacing live
+  SignalR hub carry `[Authorize]`. Adding or removing agents, editing the backup target and replacing live
   data need the `Administrators` role. Only the auth and health
   endpoints and the static SPA files are anonymous — the SPA loads, then shows the login
   screen until `/auth/me` succeeds.
@@ -253,12 +253,15 @@ excludes it. Track decides which volumes, when and where, and dumps the database
 chunking, dedupe, encryption and upload. Backup data goes node → S3 directly, never
 through the central.
 
-- **Agent approval.** Each agent keeps a random token at `Track:AgentTokenPath` (`/app/data/agent-token`;
-  mount a volume there) and sends it as `X-Track-Agent-Token` with the ingest key.
-  `AgentEnrollmentRegistry` (central, `AgentEnrollment` table) ties a node name to one token. Metrics
-  are accepted from any agent, but only an **approved** token gets jobs, and only approved agents'
-  volume, mount and swarm reports feed the catalog, because those decide which commands run where.
-  Approve, revoke or accept a changed token on the Agents page (`POST /agents/{name}/approve|revoke`).
+- **Agent enrollment.** There is no shared secret and no self-enrollment. Each agent generates a random
+  token at `Track:AgentTokenPath` (`/app/data/agent-token`; mount a volume there) and sends it as
+  `X-Track-Agent-Token`. An administrator adds the agent on the Agents page by node name and
+  **fingerprint** (`AgentFingerprint`, the token's SHA-256, which is all the central stores):
+  `POST /agents`, `DELETE /agents/{name}` to remove. `AgentEnrollmentRegistry` (central,
+  `AgentEnrollment` table) accepts a push only when the token matches the fingerprint added for the
+  node name it reports as; an unknown agent gets a 401 and the central stores nothing about it. An
+  unknown agent logs its name and fingerprint every 5 minutes. To change a fingerprint (lost volume,
+  rebuilt node), remove the agent and add it again.
 - **What exists where.** Stats pushes carry the node's `NodeRole` and every running container's volume
   mounts with its `backupbot.*` labels (`VolumeMount`). Disk pushes give volume sizes. Manager agents
   push a `SwarmReport` (`/api/v0/ingest/swarm`): services, running tasks per node, mounts, placement
@@ -301,7 +304,7 @@ through the central.
 - **Jobs** (`BackupJob`). Settings start paused. `BackupScheduler` (every 30s) queues each protected volume once its daily
   slot passes (`BackupSettings.BackupMinuteUtc` plus a stable per-volume offset inside `SpreadMinutes`),
   dispatches within `MaxJobsPerNode`/`MaxJobsTotal`, initialises repos with `restic init`, requeues jobs
-  an agent never fetched and fails ones whose agent went quiet. The push response lists an approved
+  an agent never fetched and fails ones whose agent went quiet. The push response lists the
   node's job IDs; the agent fetches each from `/api/v0/agent/jobs/{id}` (the repo password is derived
   there), posts progress (which answers with a cancel flag) and a result.
 - **Agent execution** (`BackupJobRunner`). Hooks run with `docker exec` (`sh -c`) in the service's
@@ -363,7 +366,8 @@ form's unsaved values, falling back to the stored password when the field is bla
 containers. Rather than exposing every node's Docker API over the network, Track covers
 a swarm by running an **agent on each node** that reads its local socket and pushes to
 the **central** instance. Deploy the agent as a Swarm `mode: global` service so it lands
-on every node (including new ones) automatically.
+on every node (including new ones) automatically. A new node reports nothing until its agent is added
+on the Agents page.
 
 Example stacks live in `deploy/`:
 - `deploy/track-central.stack.yml` — the central service behind Traefik. No socket mount.
@@ -372,18 +376,14 @@ Example stacks live in `deploy/`:
 Key config:
 
 ```
-# Central
-Track__Ingest__Key      shared secret agents must present (unset = ingest disabled)
-
 # Agent
 Track__Mode=Agent
 Track__Central__Url     e.g. http://track:5020 (central's swarm service name on the shared overlay)
-Track__Central__Key     must equal the central's Track__Ingest__Key
 Track__NodeName         optional; in Swarm set to {{.Node.Hostname}} (else the engine hostname is used)
 ```
 
-Give the agent a volume at `/app/data` so its token survives redeploys; otherwise every new task is
-a new, unapproved agent.
+Give the agent a volume at `/app/data` so its token survives redeploys; otherwise every new task has a
+new fingerprint and is refused until it is added again.
 
 The agent reads its own socket, so it still needs the docker-socket group. In the stack
 that is `user: "5678:<GID>"` where `<GID>` is `stat -c '%g' /var/run/docker.sock` on the
@@ -565,7 +565,7 @@ are deletions.
 - Don't poll `/system/df` on the fast stats interval; it is heavy.
 - Don't load full entities or use synchronous EF calls.
 - Don't let one unreachable node fail the whole poll — failures are per-node.
-- Don't trust volume, mount, swarm or label data from an agent that isn't approved: hook commands
-  come from labels and run via `docker exec`.
+- Don't accept, store or answer anything from an agent whose token doesn't match an added fingerprint,
+  and don't let an agent enroll itself: hook commands come from labels and run via `docker exec`.
 - Don't store repository passwords; derive them from the master key.
 ```

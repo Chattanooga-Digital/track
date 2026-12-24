@@ -142,7 +142,7 @@ public class BackupsController(
 
         var node = state.Volume.NodeName is { } own && catalog.ReadyNodes.Contains(own) ? own : catalog.ReadyNodes.Order().FirstOrDefault();
         if (node is null)
-            return BadRequest("No approved agent is online.");
+            return BadRequest("No agent is online.");
 
         JobFactory.QueueVerify(snapshot, image, node, User.Identity?.Name);
         await TrackContext.SaveChangesAsync(cancellationToken);
@@ -335,7 +335,7 @@ public class BackupsController(
             var current = catalog.Volumes.FirstOrDefault(v => v.Volume.Key == snapshot.VolumeKey);
             var node = model.NodeName ?? current?.Volume.NodeName ?? snapshot.NodeName;
             if (node is null || !catalog.ReadyNodes.Contains(node))
-                return BadRequest("Pick an online, approved node to restore onto.");
+                return BadRequest("Pick an online node to restore onto.");
 
             var job = JobFactory.QueueRestoreToNewVolume(snapshot, node, User.Identity?.Name);
             await TrackContext.SaveChangesAsync(cancellationToken);

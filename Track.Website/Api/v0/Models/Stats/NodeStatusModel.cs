@@ -14,11 +14,8 @@ public class NodeStatusModel
 
     public NodeRole Role { get; set; }
 
-    /// <summary>Whether this agent's token may run backup jobs; null before it has sent a token.</summary>
-    public AgentApproval? Approval { get; set; }
-
-    /// <summary>An approved node name is now presenting a different token, as after a rebuild.</summary>
-    public bool TokenChanged { get; set; }
+    /// <summary>SHA-256 of the token this agent was added with.</summary>
+    public string? Fingerprint { get; set; }
 
     /// <summary>Running containers this agent currently reports.</summary>
     public int ContainersTracked { get; set; }

@@ -15,7 +15,7 @@ public class BackupOverviewModel
     public int Ignored { get; set; }
     public long UploadedLast24HoursBytes { get; set; }
 
-    /// <summary>Approved, online nodes a volume can be restored onto.</summary>
+    /// <summary>Online nodes a volume can be restored onto.</summary>
     public List<string> ReadyNodes { get; set; } = [];
 
     public List<BackupGroupModel> Groups { get; set; } = [];

@@ -21,12 +21,6 @@ const unidentifiedCount = computed(() =>
   snapshotStore.nodes.reduce((sum, node) => sum + node.unidentifiedContainers, 0),
 )
 const backupsNeedingAttention = computed(() => snapshotStore.snapshot?.backupsNeedingAttention ?? 0)
-const pendingAgents = computed(
-  () =>
-    snapshotStore.nodes.filter(
-      (node) => (node.approval !== 'Approved' && node.approval !== 'Revoked') || node.tokenChanged,
-    ).length,
-)
 
 onMounted(async () => {
   authStore.initialize()
@@ -109,11 +103,7 @@ async function logout() {
           </v-list-item>
 
           <v-list-subheader>Admin</v-list-subheader>
-          <v-list-item to="/agents" prepend-icon="mdi-server-network" title="Agents">
-            <template v-if="pendingAgents > 0" #append>
-              <v-chip size="x-small" color="warning" variant="tonal">{{ pendingAgents }}</v-chip>
-            </template>
-          </v-list-item>
+          <v-list-item to="/agents" prepend-icon="mdi-server-network" title="Agents" />
           <v-list-item
             v-if="authStore.user?.isAdministrator"
             to="/users"

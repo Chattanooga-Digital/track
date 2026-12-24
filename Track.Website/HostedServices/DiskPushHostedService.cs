@@ -36,6 +36,10 @@ public sealed class DiskPushHostedService(
                 {
                     await PushAsync(stoppingToken);
                 }
+                catch (AgentNotEnrolledException)
+                {
+                    // The stats push logs how to add this agent.
+                }
                 // Filter on the token, not the type: a timeout's TaskCanceledException must retry, not kill the loop.
                 catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                 {

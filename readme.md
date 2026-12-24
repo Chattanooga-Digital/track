@@ -12,6 +12,9 @@ DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up --build
 # open http://localhost:5020
 ```
 
+The central refuses the agent until an administrator adds it on the Agents page. Its node name and
+fingerprint are in `docker compose logs track-agent`.
+
 ## Quick start (local dev)
 
 ```bash

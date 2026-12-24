@@ -72,18 +72,18 @@ public sealed class BackupCatalogService(
         var nodes = _currentState.GetCurrent().Nodes;
         var online = nodes.Where(n => n.Online).Select(n => n.Name).ToHashSet();
         var roles = nodes.ToDictionary(n => n.Name, n => n.Role);
-        var ready = online.Where(_enrollment.IsApproved).ToHashSet();
+        var ready = online.Where(_enrollment.IsEnrolled).ToHashSet();
         var (volumesByNode, mountsByNode) = _volumeInventory.Get();
         var swarm = _swarmInventory.Get(now);
 
         var overrides = await _context.BackupVolumeOverrides.AsNoTracking()
             .ToDictionaryAsync(o => o.VolumeName, o => new VolumeOverride(o.Excluded, o.Method), cancellationToken);
 
-        // Only approved agents decide what exists where: their reports choose which commands run on which node.
+        // Only enrolled agents decide what exists where: their reports choose which commands run on which node.
         var inputs = new CatalogInputs(
-            volumesByNode.Where(e => _enrollment.IsApproved(e.Key)).ToDictionary(),
+            volumesByNode.Where(e => _enrollment.IsEnrolled(e.Key)).ToDictionary(),
             mountsByNode.Where(e => ready.Contains(e.Key)).ToDictionary(),
-            swarm is not null && _enrollment.IsApproved(swarm.NodeName) ? swarm : null,
+            swarm is not null && _enrollment.IsEnrolled(swarm.NodeName) ? swarm : null,
             overrides,
             new HashSet<string> { _options.Backups.CacheVolume });
         var catalog = BackupCatalog.Build(inputs);
@@ -186,7 +186,7 @@ public sealed class BackupCatalogService(
         if (volume.Kind != CatalogVolumeKind.Single || volume.NodeName is null)
             return "Only a volume with one live copy can be replaced";
         if (!readyNodes.Contains(volume.NodeName))
-            return $"{volume.NodeName} is offline or not approved";
+            return $"{volume.NodeName} is offline";
         if (volume.Engine is null || volume.DatabaseService is null)
             return "No database Track can import into is using this volume";
         if (!volume.Running)
@@ -194,7 +194,7 @@ public sealed class BackupCatalogService(
 
         var others = StackServicesToStop(volume, swarm);
         if (others.Count > 0 && !readyNodes.Any(node => swarm!.Nodes.Any(n => n.Hostname == node && n.Role == "manager")))
-            return "No approved manager agent is online";
+            return "No manager agent is online";
         return others.FirstOrDefault(s => s.Global) is { } global
             ? $"{global.Name} is a global service, so it can't be stopped during the import"
             : null;
@@ -212,7 +212,7 @@ public sealed class BackupCatalogService(
         if (volume.Kind != CatalogVolumeKind.Single || volume.NodeName is null)
             return "Only a volume with one live copy can be replaced";
         if (!readyNodes.Contains(volume.NodeName))
-            return $"{volume.NodeName} is offline or not approved";
+            return $"{volume.NodeName} is offline";
 
         var services = swarm?.Services.Where(s => s.Volumes.Contains(volume.VolumeName)).ToList() ?? [];
         if (services.Count == 0)
@@ -224,7 +224,7 @@ public sealed class BackupCatalogService(
         }
 
         if (!readyNodes.Any(node => swarm!.Nodes.Any(n => n.Hostname == node && n.Role == "manager")))
-            return "No approved manager agent is online";
+            return "No manager agent is online";
 
         foreach (var service in services)
         {

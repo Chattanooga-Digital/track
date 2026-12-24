@@ -59,11 +59,10 @@ public record LabelLessContainer(string ContainerId, string ContainerName, strin
 
 /// <summary>
 /// The central's response to a stats push: the authoritative ordered list of env var names to use as
-/// grouping identities, the central's build version (which standalone agents update themselves to), the
-/// agent's approval, and, once approved, the backup jobs waiting for it.
+/// grouping identities, the central's build version (which standalone agents update themselves to), and the
+/// backup jobs waiting for it.
 /// </summary>
 public record IngestResponse(
     List<string> IdentityEnvVars,
     string? Version = null,
-    AgentApproval? Approval = null,
     List<long>? BackupJobIds = null);
