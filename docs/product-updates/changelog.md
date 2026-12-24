@@ -4,6 +4,8 @@ Welcome to the Track changelog. Here you'll find a history of product updates,
 improvements, bug fixes, and new features by version.
 
 ## Releases
+### 0.11.0 - 2026-12-24
+
 ### 0.10.0 - 2026-11-18
 #### Features
  - Backups: every volume is backed up nightly with restic to an off-site S3 bucket, one encrypted repository per customer, and only changed data is uploaded. They start paused until you unpause them in Backups settings
