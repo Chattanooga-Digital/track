@@ -5,6 +5,9 @@ improvements, bug fixes, and new features by version.
 
 ## Releases
 ### 0.11.0 - 2026-12-24
+#### Bug Fixes
+ - Ticking volumes on the Backups page responds immediately instead of lagging
+ - Stack history charts load in well under a second instead of taking several seconds or more
 
 ### 0.10.0 - 2026-11-18
 #### Features

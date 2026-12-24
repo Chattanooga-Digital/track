@@ -7,7 +7,6 @@ import type {
   BackupMethod,
   BackupOverviewDto,
   BackupVolumeDto,
-  DatabaseEngine,
 } from '@/types/backups'
 import {
   backUpAll,
@@ -19,11 +18,12 @@ import {
   testRestore,
 } from '@/api/backupsApi'
 import { apiErrorMessage } from '@/api/http'
-import { absoluteTime, formatBytes, relativeTime } from '@/utils/format'
+import { formatBytes } from '@/utils/format'
 import RestoreDialog from '@/components/RestoreDialog.vue'
 import SnapshotBrowser from '@/components/SnapshotBrowser.vue'
 import BackupJobsTable from '@/components/BackupJobsTable.vue'
 import BackupJobDialog from '@/components/BackupJobDialog.vue'
+import BackupVolumeRow from '@/components/BackupVolumeRow.vue'
 import BackupSettingsPanel from '@/components/BackupSettingsPanel.vue'
 
 const { backupsVersion } = storeToRefs(useSnapshotStore())
@@ -38,12 +38,24 @@ const restoreVolume = ref<BackupVolumeDto | null>(null)
 const browseVolume = ref<BackupVolumeDto | null>(null)
 const jobId = ref<number | null>(null)
 const selected = ref<string[]>([])
+const selectedNames = computed(() => new Set(selected.value))
 
 const configured = computed(() => !!overview.value?.targetSet && !!overview.value?.masterKeySet)
 
 async function load() {
   try {
-    overview.value = await getBackupOverview()
+    const next = await getBackupOverview()
+    const previous = new Map(
+      (overview.value?.groups ?? []).flatMap((g) => g.volumes).map((v) => [v.key, v]),
+    )
+    // Live updates arrive often; a volume that didn't change keeps its object so its row doesn't re-render.
+    for (const g of next.groups) {
+      g.volumes = g.volumes.map((v) => {
+        const old = previous.get(v.key)
+        return old && JSON.stringify(old) === JSON.stringify(v) ? old : v
+      })
+    }
+    overview.value = next
   } finally {
     loading.value = false
   }
@@ -81,6 +93,10 @@ const allSelected = computed(
     visibleNames.value.length > 0 && visibleNames.value.every((n) => selected.value.includes(n)),
 )
 
+function toggle(name: string, on: boolean) {
+  selected.value = on ? [...selected.value, name] : selected.value.filter((n) => n !== name)
+}
+
 function toggleAll() {
   selected.value = allSelected.value ? [] : [...visibleNames.value]
 }
@@ -94,17 +110,6 @@ const multipleNodes = computed(
     ).size > 1,
 )
 const columns = computed(() => (multipleNodes.value ? 7 : 6))
-
-const anonymousVolume = /^[0-9a-f]{64}$/
-
-const displayName = (v: BackupVolumeDto) =>
-  anonymousVolume.test(v.volumeName) ? v.volumeName.slice(0, 12) : v.volumeName
-
-const engineNames: Record<DatabaseEngine, string> = {
-  Postgres: 'Postgres',
-  MariaDb: 'MariaDB',
-  MySql: 'MySQL',
-}
 
 function groupName(g: BackupGroupDto) {
   if (g.customerName) return g.customerName
@@ -131,6 +136,11 @@ const setOverride = (v: BackupVolumeDto, excluded: boolean | null) =>
   run(v.key, () => setVolumeOverride([v.volumeName], excluded))
 const setMethod = (v: BackupVolumeDto, method: BackupMethod | null) =>
   run(v.key, () => setVolumeMethod(v.volumeName, method))
+const reset = (v: BackupVolumeDto) =>
+  run(v.key, async () => {
+    if (v.methodOverride !== null) await setVolumeMethod(v.volumeName, null)
+    if (v.override !== null) await setVolumeOverride([v.volumeName], null)
+  })
 const test = (v: BackupVolumeDto) =>
   run(v.key, () => testRestore(v.key), `Testing a restore of ${v.volumeName}.`)
 const backUpEverything = () => run('all', backUpAll, 'Backups queued.')
@@ -139,62 +149,6 @@ async function setSelected(excluded: boolean) {
   const names = [...selected.value]
   await run('bulk', () => setVolumeOverride(names, excluded))
   selected.value = []
-}
-
-const isProtected = (v: BackupVolumeDto) =>
-  !['Excluded', 'StaleCopy', 'Ambiguous'].includes(v.status)
-
-const ignoredReason = (v: BackupVolumeDto) =>
-  v.excludedBy === 'Empty' ? 'Empty' : v.excludedBy === 'Label' ? 'Ignored by label' : 'Ignored'
-
-interface StatusChip {
-  text: string
-  color?: string
-  variant?: 'tonal' | 'outlined'
-}
-
-const runningVerb: Record<string, string> = {
-  Backup: 'Backing up',
-  Restore: 'Restoring',
-  Import: 'Importing',
-  Verify: 'Testing',
-}
-
-function statusChip(v: BackupVolumeDto): StatusChip {
-  switch (v.status) {
-    case 'Ok':
-      return { text: 'OK', color: 'success' }
-    case 'Queued':
-      return { text: 'Queued', color: 'info' }
-    case 'Running': {
-      const verb = runningVerb[v.activeJobKind ?? 'Backup'] ?? 'Running'
-      const percent = v.percentDone != null ? ` ${Math.round(v.percentDone * 100)}%` : ''
-      return { text: `${verb}${percent}`, color: 'info' }
-    }
-    case 'Stale':
-      return { text: 'Stale', color: 'warning' }
-    case 'Failed':
-      return { text: 'Failed', color: 'error' }
-    case 'Never':
-      return { text: 'Not backed up yet' }
-    case 'Excluded':
-      return { text: ignoredReason(v) }
-    case 'StaleCopy':
-      return { text: 'Stale copy', color: 'warning', variant: 'outlined' }
-    case 'Ambiguous':
-      return { text: 'Several copies', color: 'warning' }
-    case 'NodeOffline':
-      return { text: 'Node offline', color: 'error' }
-  }
-  return { text: v.status }
-}
-
-function testTooltip(v: BackupVolumeDto) {
-  const test = v.lastTest
-  if (!test) return ''
-  return [test.message, test.finishedAt ? relativeTime(test.finishedAt) : '']
-    .filter(Boolean)
-    .join(' · ')
 }
 </script>
 
@@ -353,194 +307,26 @@ function testTooltip(v: BackupVolumeDto) {
                     >
                   </td>
                 </tr>
-                <tr
+                <BackupVolumeRow
                   v-for="v in g.volumes"
                   :key="v.key"
-                  :class="{ 'text-medium-emphasis': !isProtected(v) }"
-                >
-                  <td class="check-cell">
-                    <v-checkbox-btn v-model="selected" :value="v.volumeName" density="compact" />
-                  </td>
-                  <td class="volume-cell">
-                    <div class="d-flex align-center ga-2">
-                      <span class="font-weight-medium text-truncate" :title="v.volumeName">{{
-                        displayName(v)
-                      }}</span>
-                      <v-chip
-                        v-if="v.method === 'Dump' && v.engine"
-                        size="x-small"
-                        variant="tonal"
-                        class="flex-shrink-0"
-                        >{{ engineNames[v.engine] }} dump</v-chip
-                      >
-                      <v-chip
-                        v-else-if="v.databaseWithoutDump"
-                        v-tooltip:top="'Database files copied while it runs'"
-                        size="x-small"
-                        color="warning"
-                        variant="tonal"
-                        prepend-icon="mdi-alert"
-                        class="flex-shrink-0"
-                        >No dump</v-chip
-                      >
-                      <v-chip
-                        v-else-if="v.hasHooks"
-                        size="x-small"
-                        variant="tonal"
-                        class="flex-shrink-0"
-                        >Dump hook</v-chip
-                      >
-                      <v-chip
-                        v-if="v.lastTest"
-                        v-tooltip:top="testTooltip(v)"
-                        size="x-small"
-                        :color="v.lastTest.succeeded ? 'success' : 'error'"
-                        variant="tonal"
-                        class="flex-shrink-0"
-                        >{{ v.lastTest.succeeded ? 'Tested' : 'Test failed' }}</v-chip
-                      >
-                    </div>
-                    <div
-                      v-if="v.paths.length && v.method === 'Files'"
-                      class="text-caption text-medium-emphasis text-truncate"
-                    >
-                      Only {{ v.paths.join(', ') }}
-                    </div>
-                    <div
-                      v-if="v.status === 'Failed' && v.lastError"
-                      class="text-caption text-error text-truncate"
-                      :title="v.lastError"
-                    >
-                      {{ v.lastError }}
-                    </div>
-                  </td>
-                  <td v-if="multipleNodes" class="text-no-wrap">
-                    {{ v.nodeName ?? v.copies.join(', ') }}
-                  </td>
-                  <td class="text-right text-no-wrap">{{ formatBytes(v.sizeBytes) }}</td>
-                  <td class="text-no-wrap" :title="absoluteTime(v.lastGoodAt)">
-                    {{ v.lastGoodAt ? relativeTime(v.lastGoodAt) : '' }}
-                  </td>
-                  <td class="text-no-wrap">
-                    <v-chip
-                      size="small"
-                      :color="statusChip(v).color"
-                      :variant="statusChip(v).variant ?? 'tonal'"
-                      :append-icon="v.activeJobId ? 'mdi-text-box-outline' : undefined"
-                      @click="
-                        (v.activeJobId ?? v.lastJobId) !== null
-                          ? (jobId = v.activeJobId ?? v.lastJobId)
-                          : undefined
-                      "
-                      >{{ statusChip(v).text }}</v-chip
-                    >
-                    <v-chip
-                      v-if="tab === 'volumes' && (v.override !== null || v.methodOverride !== null)"
-                      size="x-small"
-                      variant="outlined"
-                      class="ml-1"
-                      >Override</v-chip
-                    >
-                  </td>
-                  <td class="text-right text-no-wrap">
-                    <v-btn
-                      v-if="tab === 'ignored'"
-                      v-tooltip:top="'Back up'"
-                      icon="mdi-plus-circle-outline"
-                      size="small"
-                      variant="text"
-                      :loading="busyKey === v.key"
-                      @click="setOverride(v, false)"
-                    />
-                    <template v-else-if="isProtected(v)">
-                      <v-btn
-                        v-if="v.activeJobId"
-                        v-tooltip:top="'Cancel'"
-                        icon="mdi-close"
-                        size="small"
-                        variant="text"
-                        :loading="busyKey === v.key"
-                        @click="cancel(v)"
-                      />
-                      <v-btn
-                        v-else
-                        v-tooltip:top="'Back up now'"
-                        icon="mdi-play"
-                        size="small"
-                        variant="text"
-                        :disabled="!configured"
-                        :loading="busyKey === v.key"
-                        @click="backUp(v)"
-                      />
-                    </template>
-                    <template v-if="v.status !== 'StaleCopy'">
-                      <v-btn
-                        v-tooltip:top="'Browse'"
-                        icon="mdi-folder-search-outline"
-                        size="small"
-                        variant="text"
-                        @click="browseVolume = v"
-                      />
-                      <v-btn
-                        v-if="tab === 'volumes'"
-                        v-tooltip:top="'Restore'"
-                        icon="mdi-backup-restore"
-                        size="small"
-                        variant="text"
-                        @click="restoreVolume = v"
-                      />
-                      <v-menu
-                        v-if="tab === 'volumes' || v.override !== null || v.methodOverride !== null"
-                      >
-                        <template #activator="{ props }">
-                          <v-btn
-                            v-bind="props"
-                            icon="mdi-dots-vertical"
-                            size="small"
-                            variant="text"
-                          />
-                        </template>
-                        <v-list density="compact">
-                          <v-list-item
-                            v-if="v.method === 'Dump' && tab === 'volumes'"
-                            title="Test restore"
-                            :disabled="!configured || !!v.activeJobId"
-                            @click="test(v)"
-                          />
-                          <template v-if="v.engine && tab === 'volumes'">
-                            <v-list-item
-                              title="Dump the database"
-                              :append-icon="v.method === 'Dump' ? 'mdi-check' : undefined"
-                              @click="setMethod(v, 'Dump')"
-                            />
-                            <v-list-item
-                              title="Copy files"
-                              :append-icon="v.method === 'Files' ? 'mdi-check' : undefined"
-                              @click="setMethod(v, 'Files')"
-                            />
-                          </template>
-                          <v-list-item
-                            v-if="tab === 'volumes'"
-                            title="Ignore"
-                            @click="setOverride(v, true)"
-                          />
-                          <v-list-item
-                            v-if="v.override !== null || v.methodOverride !== null"
-                            title="Reset to default"
-                            @click="
-                              v.methodOverride !== null
-                                ? run(v.key, async () => {
-                                    await setVolumeMethod(v.volumeName, null)
-                                    await setVolumeOverride([v.volumeName], null)
-                                  })
-                                : setOverride(v, null)
-                            "
-                          />
-                        </v-list>
-                      </v-menu>
-                    </template>
-                  </td>
-                </tr>
+                  :volume="v"
+                  :tab="tab === 'ignored' ? 'ignored' : 'volumes'"
+                  :selected="selectedNames.has(v.volumeName)"
+                  :multiple-nodes="multipleNodes"
+                  :configured="configured"
+                  :busy="busyKey === v.key"
+                  @update:selected="(on) => toggle(v.volumeName, on)"
+                  @back-up="backUp(v)"
+                  @cancel="cancel(v)"
+                  @browse="browseVolume = v"
+                  @restore="restoreVolume = v"
+                  @test="test(v)"
+                  @method="(method) => setMethod(v, method)"
+                  @override="(excluded) => setOverride(v, excluded)"
+                  @reset="reset(v)"
+                  @open-job="(id) => (jobId = id)"
+                />
               </template>
               <tr v-if="!loading && groups.length === 0">
                 <td :colspan="columns + 1" class="text-center text-medium-emphasis py-6">
@@ -595,10 +381,5 @@ function testTooltip(v: BackupVolumeDto) {
 .check-cell {
   width: 40px;
   padding-inline-end: 0 !important;
-}
-
-.volume-cell {
-  width: 100%;
-  max-width: 0;
 }
 </style>

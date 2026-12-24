@@ -717,7 +717,8 @@ namespace Track.Data.Migrations
 
                     b.HasIndex("Timestamp");
 
-                    b.HasIndex("StackName", "Timestamp");
+                    b.HasIndex("StackName", "Timestamp", "CpuPercent", "MemoryUsedBytes", "MemoryLimitBytes")
+                        .HasDatabaseName("IX_ContainerSamples_History");
 
                     b.ToTable("ContainerSamples");
                 });

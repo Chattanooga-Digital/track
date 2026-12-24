@@ -525,11 +525,32 @@ Version bumps are rare. Only a significant app improvement gets a minor bump; sm
 tweaks and fixes go under the current version with no bump. Every push to `master` deploys
 anyway (the build number is the fourth version part), so a bump is not needed to ship.
 
-## UI Copy
+## Copy
 
-Write like a normal app: short labels, short empty states ("No customers yet."), tags such as
-Billed / Not billed instead of sentences. No explanatory paragraphs or hints that restate the
-label. No browser dialogs (`confirm`/`alert`/`prompt`); use `ConfirmDialog` or a `v-dialog`.
+Everything a person reads: dashboard UI, emails, errors and validation that reach the UI, backup job
+summaries, the changelog, docs and diagrams. Write it as a terse senior engineer would; most fixes
+are deletions.
+
+- No em dashes or en dashes anywhere: code, comments, UI copy, docs, commit messages. Use a comma,
+  a colon, a full stop, or parentheses, or split the sentence. A plain hyphen is fine.
+- No AI tells: no "not X, but Y" framing, no ALL-CAPS warnings, no emphasis theater.
+- Test each line: would the reader notice if it disappeared? If not, delete it. If so, cut it to the
+  fewest words that still carry it.
+- Say what to do, not how the system works. No hints that repeat the label, no explanations in
+  parentheses after a label.
+- No reassurance ("Don't worry", "Just", "Simply"), whimsy, exclamation marks, or making the app or
+  the data sound like a person.
+- No lists of three, setups before the point, closing summaries, or "may" and "might" when the
+  system knows the answer.
+- An empty state is one line, plus the action if there is one ("No customers yet.").
+- Cut on sight: a sentence explaining what happens behind the scenes, courtesy closers in emails,
+  and an empty state that explains how to fill it.
+- Keep what people need to act correctly: exact sizes, times with their zone, node and volume names,
+  and what a restore or a destructive action replaces or deletes.
+- Advice must match the code. Before telling someone to use a feature to recover, check it works
+  for them.
+- Tags such as Billed / Not billed instead of sentences.
+- No browser dialogs (`confirm`/`alert`/`prompt`); use `ConfirmDialog` or a `v-dialog`.
 
 ## Git Workflow
 

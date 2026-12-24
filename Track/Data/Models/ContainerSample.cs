@@ -24,6 +24,8 @@ public class ContainerSample : IEntityTypeConfiguration<ContainerSample>
         builder.Property(s => s.StackName).HasMaxLength(200);
         builder.Property(s => s.ServiceName).HasMaxLength(300);
         builder.HasIndex(s => s.Timestamp);
-        builder.HasIndex(s => new { s.StackName, s.Timestamp });
+        // A stack's samples are scattered through the table, so the history chart reads only this index, never the rows.
+        builder.HasIndex(s => new { s.StackName, s.Timestamp, s.CpuPercent, s.MemoryUsedBytes, s.MemoryLimitBytes })
+            .HasDatabaseName("IX_ContainerSamples_History");
     }
 }
